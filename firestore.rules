@@ -1,0 +1,203 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Shared hardened helpers ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(value) {
+      return value is timestamp && value <= request.time;
+    }
+
+    // ---- UserProfile validation ----
+    function isValidUserProfile(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+             data.preferredLanguage is string &&
+             data.preferredLanguage in ['en', 'vi'] &&
+             data.showSecondarySubtitle is bool &&
+             data.dailyGoalSessions is int &&
+             data.dailyGoalSessions >= 1 &&
+             data.dailyGoalSessions <= 10 &&
+             data.hapticsEnabled is bool &&
+             data.soundEnabled is bool &&
+             data.preferredRoutineId is string &&
+             data.preferredRoutineId.size() >= 1 &&
+             data.preferredRoutineId.size() <= 64 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // ---- TrainingSession validation ----
+    function isValidTrainingSession(data) {
+      return data.userId is string &&
+             data.userId == request.auth.uid &&
+             data.routineId is string &&
+             data.routineId.size() >= 1 &&
+             data.routineId.size() <= 64 &&
+             data.routineName is string &&
+             data.routineName.size() >= 1 &&
+             data.routineName.size() <= 80 &&
+             data.dateKey is string &&
+             data.dateKey.size() == 10 &&
+             data.dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.completedReps is int &&
+             data.completedReps >= 1 &&
+             data.completedReps <= 200 &&
+             data.durationSeconds is int &&
+             data.durationSeconds >= 10 &&
+             data.durationSeconds <= 3600 &&
+             data.squeezeSeconds is int &&
+             data.squeezeSeconds >= 1 &&
+             data.squeezeSeconds <= 30 &&
+             data.holdSeconds is int &&
+             data.holdSeconds >= 0 &&
+             data.holdSeconds <= 30 &&
+             data.relaxSeconds is int &&
+             data.relaxSeconds >= 1 &&
+             data.relaxSeconds <= 30 &&
+             data.feeling is string &&
+             data.feeling in ['relaxed', 'strong', 'fatigued'] &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 300)) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    // ---- /users/{userId} ----
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().keys().hasAll([
+                         'userId',
+                         'preferredLanguage',
+                         'showSecondarySubtitle',
+                         'dailyGoalSessions',
+                         'hapticsEnabled',
+                         'soundEnabled',
+                         'preferredRoutineId',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId',
+                         'displayName',
+                         'preferredLanguage',
+                         'showSecondarySubtitle',
+                         'dailyGoalSessions',
+                         'hapticsEnabled',
+                         'soundEnabled',
+                         'preferredRoutineId',
+                         'createdAt',
+                         'updatedAt'
+                       ]) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'displayName',
+                         'preferredLanguage',
+                         'showSecondarySubtitle',
+                         'dailyGoalSessions',
+                         'hapticsEnabled',
+                         'soundEnabled',
+                         'preferredRoutineId',
+                         'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      // ---- /users/{userId}/sessions/{sessionId} ----
+      match /sessions/{sessionId} {
+        allow get: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+        // Subcollection ownership is enforced by {userId} path wildcard; do not inspect existing() on list.
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(sessionId) &&
+                         isValidTrainingSession(incoming()) &&
+                         incoming().keys().hasAll([
+                           'userId',
+                           'routineId',
+                           'routineName',
+                           'dateKey',
+                           'completedReps',
+                           'durationSeconds',
+                           'squeezeSeconds',
+                           'holdSeconds',
+                           'relaxSeconds',
+                           'feeling',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'userId',
+                           'routineId',
+                           'routineName',
+                           'dateKey',
+                           'completedReps',
+                           'durationSeconds',
+                           'squeezeSeconds',
+                           'holdSeconds',
+                           'relaxSeconds',
+                           'feeling',
+                           'note',
+                           'createdAt',
+                           'updatedAt'
+                         ]) &&
+                         isValidTimestamp(incoming().createdAt) &&
+                         isValidTimestamp(incoming().updatedAt);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(userId) &&
+                         isValidId(sessionId) &&
+                         isValidTrainingSession(incoming()) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         isValidTimestamp(incoming().updatedAt) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'feeling',
+                           'note',
+                           'updatedAt'
+                         ]);
+
+        allow delete: if isOwner(userId) && isValidId(userId) && isValidId(sessionId);
+      }
+    }
+  }
+}
